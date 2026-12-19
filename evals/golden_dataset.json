@@ -1,0 +1,155 @@
+{
+  "description": "Golden cases for similar-ticket search. expected_ticket = the past ticket whose fix applies (null = none applies, so a 'strong' label would mislead the agent). expected_level = keyword-only label. kind=paraphrase_hard: the right ticket exists but keywords alone score it low; the optional AI check targets these.",
+  "cases": [
+    {
+      "id": "G01",
+      "kind": "exact",
+      "subject": "Charged twice for the same billing cycle",
+      "expected_ticket": "T-1303",
+      "description": "Customer noticed two identical charges on their card statement for what should be a single monthly charge.",
+      "expected_level": "strong"
+    },
+    {
+      "id": "G02",
+      "kind": "jumbled",
+      "subject": "twice charged for billing cycle the same",
+      "expected_ticket": "T-1303",
+      "description": "card statement two charges identical noticed customer for a single monthly charge should be",
+      "expected_level": "strong"
+    },
+    {
+      "id": "G03",
+      "kind": "jumbled",
+      "subject": "shows bars chart revenue blank instead of",
+      "expected_ticket": "T-1201",
+      "description": "bars no white box axis labels renders empty main revenue chart dashboard",
+      "expected_level": "strong"
+    },
+    {
+      "id": "G04",
+      "kind": "rephrase",
+      "source": "NT-3",
+      "subject": "Getting charged twice this month",
+      "expected_ticket": "T-1303",
+      "description": "Customer's card statement shows two charges for what should be a single monthly subscription payment.",
+      "expected_level": "strong"
+    },
+    {
+      "id": "G05",
+      "kind": "rephrase",
+      "source": "NT-2",
+      "subject": "Chart shows nothing for the revenue tab",
+      "expected_ticket": "T-1201",
+      "description": "The revenue tab on the main dashboard is completely empty for this customer, no bars, no error message, just white space.",
+      "expected_level": "possible"
+    },
+    {
+      "id": "G06",
+      "kind": "rephrase",
+      "subject": "double charged",
+      "expected_ticket": "T-1303",
+      "description": "I was double charged on my card this month",
+      "expected_level": "strong"
+    },
+    {
+      "id": "G07",
+      "kind": "rephrase",
+      "subject": "locked out of my account",
+      "expected_ticket": "T-1004",
+      "description": "I typed the wrong password a few times and now I am locked out",
+      "expected_level": "possible"
+    },
+    {
+      "id": "G08",
+      "kind": "rephrase",
+      "subject": "SSO sign in shows a white page",
+      "expected_ticket": "T-1002",
+      "description": "After signing in through Okta we land on an empty page",
+      "expected_level": "possible"
+    },
+    {
+      "id": "G09",
+      "kind": "rephrase",
+      "subject": "Dashboard never finishes loading",
+      "expected_ticket": "T-1205",
+      "description": "Dashboard shows the spinner forever, refresh does not help",
+      "expected_level": "strong"
+    },
+    {
+      "id": "G10",
+      "kind": "rephrase",
+      "subject": "CSV download missing latest week",
+      "expected_ticket": "T-1401",
+      "description": "CSV export of transactions is missing the most recent 7 days",
+      "expected_level": "strong"
+    },
+    {
+      "id": "G11",
+      "kind": "rephrase",
+      "subject": "Read-only users can edit dashboards",
+      "expected_ticket": "T-1503",
+      "description": "Users with viewer role can modify dashboards",
+      "expected_level": "possible"
+    },
+    {
+      "id": "G12",
+      "kind": "typos",
+      "subject": "chargd twice for same biling cycle",
+      "expected_ticket": "T-1303",
+      "description": "two identicall charges on card statment",
+      "expected_level": "strong"
+    },
+    {
+      "id": "G13",
+      "kind": "wrong_trap",
+      "source": "NT-1",
+      "subject": "Can't log in, password reset email never arrives",
+      "expected_ticket": null,
+      "notes": "Shares words with T-1001 but the cause differs (email never arrives vs password rejected). Must NOT auto-reply.",
+      "description": "A customer requested a password reset an hour ago and says the email still hasn't shown up, even after checking spam.",
+      "expected_level": "possible"
+    },
+    {
+      "id": "G14",
+      "kind": "novel",
+      "source": "NT-4",
+      "subject": "Our data warehouse integration with Snowflake is failing",
+      "expected_ticket": null,
+      "description": "Customer set up a new integration to sync data into their Snowflake warehouse and it's failing with an unclear connection error. This is a newer integration type we haven't seen many tickets about yet.",
+      "expected_level": "none"
+    },
+    {
+      "id": "G15",
+      "kind": "novel",
+      "subject": "Invoice is wrong",
+      "expected_ticket": null,
+      "description": "Our invoice shows the wrong amount for this month",
+      "expected_level": "none"
+    },
+    {
+      "id": "G16",
+      "kind": "paraphrase_hard",
+      "subject": "Money taken from my card two times",
+      "expected_ticket": "T-1303",
+      "description": "This month the subscription fee came out of my account twice",
+      "expected_level": "possible"
+    },
+    {
+      "id": "G17",
+      "kind": "paraphrase_hard",
+      "subject": "Okta takes me to an empty screen",
+      "expected_ticket": "T-1002",
+      "description": "We authenticate with Okta and then just see nothing at all on your site",
+      "expected_level": "none"
+    },
+    {
+      "id": "G18",
+      "kind": "paraphrase_hard",
+      "subject": "Cannot get into my account",
+      "expected_ticket": "T-1001",
+      "notes": "Right ticket is only #2 by keywords (T-1004 ranks first).",
+      "description": "I changed my credentials using the link you mailed me but the system says they are wrong",
+      "expected_level": "none"
+    }
+  ]
+}

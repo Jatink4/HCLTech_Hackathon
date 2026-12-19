@@ -1,13 +1,22 @@
 [project]
 name = "hcltech-hackathon"
 version = "0.1.0"
-description = "Add your description here"
+description = "Solari similar-ticket assistant: shows agents similar past tickets and their resolutions"
 readme = "README.md"
 authors = [
     { name = "CaptainAJ", email = "jatinchhauker@gmail.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "fastapi>=0.168.3",
+    "httpx>=0.29.0",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "scikit-learn>=1.10.0",
+    "snowballstemmer>=3.2.1",
+    "streamlit>=1.68.0",
+    "uvicorn[standard]>=0.58.0",
+]
 
 [project.scripts]
 hcltech-hackathon = "hcltech_hackathon:main"
@@ -15,3 +24,30 @@ hcltech-hackathon = "hcltech_hackathon:main"
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.uv]
+# Project-level override: a user-level uv.toml with python-preference="only-system"
+# hides uv-managed interpreters, and no system Python 3.12 is installed on the dev box.
+python-preference = "managed"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+ignore = ["S101"]  # assert is fine in tests
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]

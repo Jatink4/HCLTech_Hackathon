@@ -1,0 +1,26 @@
+# FastAPI backend (similar-ticket search). Listens on localhost only; the agent page calls it locally.
+# Install: sudo cp deploy/*.service /etc/systemd/system/ && sudo systemctl daemon-reload
+[Unit]
+Description=Solari similar-ticket assistant API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/HCLTech_hackathon
+EnvironmentFile=/home/ubuntu/HCLTech_hackathon/.env
+ExecStart=/home/ubuntu/HCLTech_hackathon/.venv/bin/uvicorn hcltech_hackathon.api:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+# Hardening: files created by the app (var/tickets.db) are private to the service user;
+# /usr, /boot and /etc are read-only for it.
+UMask=0077
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

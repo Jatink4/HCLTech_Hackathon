@@ -1,147 +1,208 @@
-# High-Level Design — Support Email Auto-Responder
+# High-Level Design: Similar-Ticket Assistant
 
-> What & why. How it's coded: [lld.md](lld.md). Walkthrough and runbook: [../Solution.md](../Solution.md).
+> What and why. Problem, assumptions and trade-offs: [../SOLUTION_DESIGN.md](../SOLUTION_DESIGN.md). Modules and code: [lld.md](lld.md).
 
-## 1. Problem & Scope
+## 1. Scope
 
-Solari gets ~150 tickets/day, many already solved before. Agents waste time re-solving them and sometimes give different answers. **Goal:** answer repeat questions automatically and consistently with the stored resolution. Route new problems to a human, and remember the human's answer for next time.
-
-| In scope (MVP) | Out of scope |
+| In v1 | Out of v1 (future work) |
 |---|---|
-| Tickets arrive by email (Gmail `+support` alias) | Zendesk/Freshdesk integration |
-| Auto-reply when a past ticket clearly matches (score ≥ 85) | Attachments, images, non-English email |
-| Holding reply + save as `open` when there's no match | SLA timers, escalation rules, assignment to specific agents |
-| Agent page to answer open tickets; the answer is emailed and saved to the KB | Multi-turn conversations (any customer reply goes to a human) |
-| PII redaction before the LLM, logs, tests, eval set | SSO, HTTPS on the agent page, HA |
+| Validate a new ticket against the ticket schema, **checking its ticket ID first** | Helpdesk plug-in (Zendesk / Freshdesk sidebar) |
+| Top-3 similar past tickets with score, shared words and resolution | Embedding / vector search |
+| Match label: strong / possible / no close match | Auto-replies to customers |
+| Optional AI check: same root cause? + a one-line suggested fix | Attachments, non-English tickets |
+| Agent resolves the ticket → it joins the searchable history immediately | SSO, HTTPS, multi-server high availability |
+| Agent page (Streamlit), REST API (FastAPI), CLI for batch files, eval script | Analytics dashboard |
 
 ## 2. Requirements
 
-**Functional:** FR-1 read new support emails · FR-2 find similar resolved tickets · FR-3 auto-reply only if `match_score ≥ 85` · FR-4 otherwise send a holding reply and store the ticket as `open` · FR-5 agent answers open tickets; the answer is emailed and saved as a resolved KB ticket · FR-6 never handle the same email twice.
+**Functional:**
 
-**Non-functional:**
-
-| | Target |
+| ID | Requirement |
 |---|---|
-| Reply time | Within ~2 min of the email arriving (60 s poll + ≤ 10 s processing) |
-| Accuracy | Wrong auto-replies are worse than slow ones, so the threshold is conservative and anything uncertain goes to a human |
-| Reliability | One bad email or a Groq outage never stops the poller |
-| Privacy | Email bodies are not logged; PII is redacted before Groq; secrets only in `.env` |
+| FR-1 | Accept a new ticket (`ticket_id`, `subject`, `description`, optional `category`/`tags`/`created_at`) and validate it |
+| FR-2 | Ticket-ID check before any search: format; known past ticket; already analysed |
+| FR-3 | Return the top-k (default 3) most similar resolved tickets, tolerant of word order, word forms, common synonyms and small typos |
+| FR-4 | Label the result strong / possible / none and explain the match with the shared words |
+| FR-5 | Optionally ask an LLM whether the best candidate is the same root cause, plus a one-line suggestion; fall back to keywords on any failure |
+| FR-6 | Let the agent resolve the ticket (resolution + "which past ticket helped") and add it to the history |
+| FR-7 | Search past tickets ad hoc, without saving anything |
+| FR-8 | Rate each new ticket's urgency high / medium / low (given `priority`, else text rules), with reasons; list open tickets most urgent first, then longest waiting |
 
-## 3. Numbers & Assumptions
-
-| Missing in brief | Assumption |
+| Non-functional | Target |
 |---|---|
-| How tickets arrive | Email. Using a Gmail `+support` alias for the demo; a real deployment would use Solari's support mailbox |
-| History size | 40 tickets provided (8 categories × 5); real history is probably tens of thousands |
-| Volume growth | 10× → 1,500 emails/day ≈ 1 per minute, still fine for one poller |
-| What "match" means | The **same fix** applies, not just similar words |
-| Response time | Customers accept ~minutes for email; a holding reply is immediate |
+| Latency | p95 < 50 ms keywords only (measured ~1 ms); ~1 s with the AI check (measured p95 1.0 s; timeout 8 s) |
+| Quality | 0 wrong "strong" labels on the golden set; correct ticket in the top 3 ≥ 90% (measured 15/15) |
+| Reliability | AI or network failures never block results; a re-submitted ticket never creates duplicates |
+| Privacy | No ticket text in logs; PII redacted before the LLM and before a ticket joins the history |
+| Scale | 10× growth (1,500 tickets/day, ~100k history) on one small instance |
 
-**Why the threshold is an LLM score, not a keyword score (measured on `data/`):** keyword similarity for *correct* matches is only 0.47–0.51 (NT-2→T-1201, NT-3→T-1303). The *wrong* match NT-1→T-1001 scores **0.61**, higher than both. No keyword threshold can separate them, so keyword search only picks candidates, and a Groq judgement ("does this fix apply? 0–100") makes the send/hold decision.
+## 3. Numbers
 
-**Load/tokens:** 150 emails/day; ~1 Groq call per email × ~800 input + 150 output tokens ≈ 0.15M tokens/day, so cost is negligible. Emails with no keyword candidate (< 0.15) skip Groq entirely.
+**Load and cost:**
+- **Today:** 150 tickets/day is about 1 request every 3 minutes. Even 10× is ~1 request a minute, which is trivial.
+- **History:** 40 sample tickets. Plan for ~100k (2 years at 150/day). A TF-IDF matrix over 100k short tickets is ~50 MB in RAM and a search takes ~20–50 ms.
+- **AI cost:** about 1 small call per new ticket (~800 tokens). At 1,500/day that's about $1/day on a paid Groq tier, and zero when AI is off.
+- **AI rate limits:** the free tier is ~100 requests/day and 8k tokens/min, below 150 tickets/day. Over the limit, tickets fall back to keyword results (`ai_status=rate_limited`), so production needs a paid tier.
+
+**Measured on the provided data:**
+
+| Case | Score |
+|---|---|
+| Exact or jumbled repeats | 100% |
+| Rephrasings | 52–85% |
+| Wrong-but-similar (the NT-1 trap) | 63% |
+| Novel (NT-4) | 36% |
+
+Thresholds: **strong ≥ 0.70** (above every wrong match) and **possible ≥ 0.45**.
 
 ## 4. Architecture
 
 ```mermaid
 flowchart LR
-    C(["Customer"]) -->|email| G[("Gmail inbox<br/>+support alias")]
-    subgraph EC2
-        P["poller.py<br/>every 60 s"]
-        M["matcher.py<br/>TF-IDF + Groq check"]
-        A["admin.py<br/>Streamlit agent page"]
-        DB[("SQLite")]
+    AG(["Support agent"]) --> UI["Agent page<br/>Streamlit :8501"]
+    UI -->|"X-API-Key, HTTP"| API
+    HD(["Helpdesk / scripts<br/>(future)"]) -.->|POST /api/tickets| API
+    subgraph EC2["EC2 instance (systemd)"]
+        UI
+        subgraph APIS["support-api 127.0.0.1:8000"]
+            API["FastAPI<br/>validation · auth · logs"]
+            SVC["TicketService<br/>ID check → search → label"]
+            M["Matcher<br/>synonyms + stems + TF-IDF"]
+            AI["AIService (optional)"]
+        end
+        DB[("SQLite<br/>var/tickets.db")]
     end
-    P -->|IMAP read| G
-    P --> M
-    M -->|redacted text| GQ["Groq API"]
-    M --> DB
-    P -->|SMTP reply| C
-    AG(["Support agent"]) --> A
-    A --> DB
-    A -->|SMTP reply| C
+    API --> SVC --> M
+    SVC --> AI
+    AI -.->|"redacted text, HTTPS"| GQ[("Groq API")]
+    SVC --> DB
+    SEED[["data/tickets.json"]] -->|seed on first start| DB
 ```
 
-Three small pieces: **poller** (email in/out), **matcher** (decision), **admin** (human answers). They share one SQLite file.
+- **One process does the work.** The API holds the search index in memory and rebuilds it when a ticket is resolved.
+- **The agent page is a thin client** of the API, so a helpdesk plug-in could replace it without backend changes.
+- **The only outside call is Groq**, and only if `GROQ_API_KEY` is set.
 
-## 5. Datastore
+## 5. Data model
 
 ```sql
-CREATE TABLE kb_tickets (            -- the knowledge base (seeded from data/tickets.json)
-  ticket_id TEXT PRIMARY KEY,        -- 'T-1303' or 'E-<email id>' for agent-answered emails
-  category TEXT, subject TEXT NOT NULL, description TEXT NOT NULL,
-  resolution_notes TEXT NOT NULL, tags_json TEXT DEFAULT '[]',
-  created_at TEXT NOT NULL, source TEXT NOT NULL          -- 'seed' | 'agent'
+-- The searchable history: seed tickets + tickets resolved through this tool
+CREATE TABLE kb_tickets (
+  ticket_id TEXT PRIMARY KEY,            -- 'T-1303' (seed) or 'NT-5' (resolved here)
+  category TEXT NOT NULL, subject TEXT NOT NULL, description TEXT NOT NULL,
+  resolution_notes TEXT NOT NULL, tags_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL, source TEXT NOT NULL CHECK (source IN ('seed','agent'))
 );
 
-CREATE TABLE emails (                -- every support email we handled
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  message_id TEXT UNIQUE NOT NULL,   -- dedupe: never process twice
-  from_addr TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('processing','auto_replied','open','answered','ignored','error')),
-  matched_ticket_id TEXT, tfidf_score REAL, match_score INTEGER, fallback_reason TEXT,
-  needs_action INTEGER NOT NULL DEFAULT 0,  -- auto-replied but a person must still act (e.g. refund)
-  reply_text TEXT, received_at TEXT NOT NULL, replied_at TEXT
+-- Every new ticket analysed, with what we showed and what the agent did
+CREATE TABLE new_tickets (
+  ticket_id TEXT PRIMARY KEY,            -- validated ID; also the dedupe key
+  subject TEXT NOT NULL, description TEXT NOT NULL, category TEXT, tags_json TEXT NOT NULL,
+  content_hash TEXT NOT NULL,            -- sha256(subject+description): same ID + different text → 409
+  status TEXT NOT NULL CHECK (status IN ('open','resolved')),
+  match_level TEXT NOT NULL,             -- strong | possible | none
+  recommended_ticket_id TEXT, top_score REAL NOT NULL,
+  decided_by TEXT NOT NULL,              -- keywords | ai
+  ai_status TEXT, ai_confidence INTEGER, ai_reason TEXT, suggestion TEXT,
+  urgency TEXT NOT NULL DEFAULT 'medium' CHECK (urgency IN ('high','medium','low')),
+  urgency_source TEXT,                   -- given | rules
+  urgency_reasons_json TEXT,             -- e.g. ["money: customer charged wrongly"]
+  matches_json TEXT NOT NULL,            -- top-k as shown to the agent (an audit of what we showed)
+  resolution_notes TEXT, used_ticket_id TEXT,   -- the agent's answer + "which past ticket helped"
+  received_at TEXT NOT NULL, resolved_at TEXT
 );
-CREATE INDEX ix_emails_status ON emails(status);
 ```
 
-Data notes: all 40 seed tickets are complete and `resolved`. The file isn't in date order. New tickets have no category/tags. No PII exists in the seed data, but real emails will contain it.
+- **Urgency:** set once when the ticket is analysed. Open tickets are listed `high → medium → low`, then oldest `received_at` first. An existing database without these columns is migrated and back-filled at start-up.
+- **Why two tables:** `kb_tickets` is the clean, resolved knowledge that gets searched. `new_tickets` is the workflow and audit log, including open tickets that have no answer yet. Open tickets are **not** searchable, because they have no resolution to reuse.
+- **On first start**, `data/tickets.json` is validated and loaded: all 40 records, all resolved, IDs unique.
 
-## 6. Core Flows
+## 6. Core flow
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor C as Customer
-    participant P as Poller
-    participant M as Matcher
-    participant G as Groq
-    participant DB as SQLite
     actor A as Agent
-    C->>P: email (picked up within 60 s)
-    P->>DB: insert status=processing (unique message_id)
-    P->>M: decide(subject, body)
-    M->>M: TF-IDF top 3
-    alt best tfidf at least 0.15
-        M->>G: redacted ticket + 3 candidates, ask match_score
-        G-->>M: JSON with best_ticket_id, match_score, reply
+    participant API as FastAPI
+    participant S as TicketService
+    participant M as Matcher
+    participant AI as AIService (optional)
+    participant DB as SQLite
+    A->>API: POST /api/tickets {ticket_id, subject, description, ...}
+    API->>API: schema validation (422 on bad field)
+    API->>S: analyze(ticket)
+    S->>DB: ticket_id in kb_tickets / new_tickets?
+    alt known past ticket
+        S-->>A: outcome=known_ticket + stored resolution
+    else already analysed
+        S-->>A: same text → saved analysis (outcome=already_analyzed) / different text → 409
+    else new ID
+        S->>M: search(subject, description, k=3)
+        M-->>S: top-3 + scores + shared words
+        opt AI enabled and top score ≥ 0.15
+            S->>AI: redacted ticket + 3 candidates
+            AI-->>S: {best_ticket_id, same_issue, confidence, reason, suggestion} or fallback
+        end
+        S->>DB: insert new_tickets (status=open)
+        S-->>A: outcome=analyzed, match_level, matches, suggestion
     end
-    alt match_score at least 85
-        P->>C: auto-reply with stored resolution
-        P->>DB: status=auto_replied
-    else no match or Groq failed
-        P->>C: holding reply
-        P->>DB: status=open
-        A->>DB: read open ticket on agent page
-        A->>C: answer email (Send and save)
-        A->>DB: status=answered + new kb_ticket
-    end
+    A->>API: POST /api/tickets/{id}/resolve {resolution_notes, used_ticket_id}
+    API->>S: resolve
+    S->>DB: status=resolved + insert kb_tickets (redacted)
+    S->>M: rebuild index (ms)
 ```
 
-## 7. Failure Handling
+**Ticket-ID check (step 2):**
 
-| Failure | What happens |
+| Situation | Response |
 |---|---|
-| Groq timeout / 429 / 5xx / bad key | Holding reply, ticket `open`, `fallback_reason` logged. No retry loop (the email is not urgent at second level) |
-| Groq returns bad JSON or an unknown ticket ID | Treated as no match → holding reply |
-| Gmail login/IMAP fails | Log error, try again next cycle; emails stay unread so nothing is lost |
-| SMTP send fails | Status `error`; shown on the agent page for a manual resend |
-| Crash between "send" and "save" | On restart, rows stuck in `processing` > 5 min go to `open` (human checks). **We never auto-resend**, so there are no duplicate emails |
-| Same email seen twice | `message_id UNIQUE` → skipped |
-| Mail loop / auto-reply / newsletter | Ignored: not to the `+support` alias, `Auto-Submitted` header, `noreply` sender, or from ourselves |
-| Customer replies to our email | Always `open` for a human, never auto-replied again |
-| Empty / huge email | Body < 10 chars → holding reply; body is cut to 4,000 chars |
+| ID doesn't match `^[A-Z]{1,5}-\d{1,8}$` (after trimming and upper-casing) | **422** `ticket_id: invalid format` |
+| ID is a past resolved ticket and the subject matches | **200** `outcome=known_ticket`: the stored ticket and resolution, no search |
+| ID is a past ticket but the text is different | **409**: ID already used by another ticket |
+| ID was already analysed, same text | **200** `outcome=already_analyzed`: the saved result (idempotent re-submit) |
+| ID was already analysed, different text | **409**: use a new ID |
+| New ID | Search → **201** `outcome=analyzed` |
 
-## 8. Scaling & Security
+**Labels:**
+- **strong:** keyword score ≥ 0.70, or the AI says same issue with confidence ≥ 85.
+- **possible:** keyword score ≥ 0.45. Also used when the keyword score is ≥ 0.70 but the AI is ≥ 85% sure it's a different issue (a downgrade).
+- **none:** everything else.
 
-**10× (1,500/day):** still about 1 email/min, so one poller is fine. What changes: use the real support mailbox through the Gmail API push or helpdesk webhooks instead of polling; Postgres instead of SQLite when several agents write at once; embeddings for better candidates as the KB grows.
+**Suggested next step:**
+- The AI's one-liner when it confirms the same issue.
+- Otherwise the last sentence of the recommended ticket's resolution ("what we did").
+- **None** when the AI says it's a different root cause, or the label is none.
 
-**Security:** Gmail App Password and Groq key only in `.env` (git-ignored, `chmod 600`); AWS Secrets Manager later. Agent page behind a password and a security group limited to your IP (no HTTPS in the MVP, so no real customer data until TLS is added). PII (emails, phones, card numbers) is redacted before Groq. Email bodies are stored in SQLite but never written to logs. Sender addresses are only used to reply.
+## 7. Failure handling
 
-## 9. Trade-offs
+| Failure | Behaviour |
+|---|---|
+| Invalid ticket (bad ID, empty description, unknown field, > 4,000 chars) | 422 listing field names only; the input is never echoed |
+| No Groq key | AI off; keyword results; `/health` shows `ai: disabled` |
+| Groq timeout / 429 / 5xx / 401 / malformed JSON / invented ticket ID | That ticket gets keyword results with `ai_status=<reason>`; logged; no retry storm |
+| Same ticket submitted twice (double click, retry) | Returns the saved analysis; no duplicate row |
+| Resolve an unknown or already resolved ticket | 404 / 409 |
+| Seed file missing or invalid at startup | Refuses to start with a clear error. `/health` returns 503 if the history is empty |
+| Bad config (API key < 16 chars, `CORS_ORIGINS=*`, thresholds out of order) | Refuses to start |
+| Process crash | systemd restarts it in 5 s. SQLite in WAL mode keeps committed data |
 
-1. **LLM decides send/hold, keyword search only finds candidates.** Keyword scores can't separate right from wrong (NT-1 case). Cost: one Groq call per email, and if Groq is down nothing is auto-answered (the safe direction).
-2. **Polling instead of push.** IMAP every 60 s is 20 lines with stdlib and needs no public endpoint. Cost: up to 60 s delay.
-3. **Customer replies always go to a human.** Avoids loops and arguing bots. Cost: more human work on follow-ups.
-4. **The stored resolution is the answer; the LLM only rewords it.** This keeps answers consistent (Jamie's main complaint) and stops invented fixes. Cost: replies sound a bit templated.
+## 8. Scaling and security
+
+**Scaling path:**
+
+| Volume | Change |
+|---|---|
+| 10× (≤ 100k history) | Current design: one process, in-memory TF-IDF, SQLite |
+| Several API workers or many agents writing | Postgres; incremental index |
+| ≥ 1M tickets or heavy paraphrase misses | Hybrid search: TF-IDF + sentence embeddings in pgvector or OpenSearch |
+
+**Security:**
+
+| Area | Measure |
+|---|---|
+| API | `X-API-Key` compared in constant time; CORS allowlist; strict Pydantic schemas (`extra=forbid`, length caps, NFKC, control characters stripped) |
+| Network | The API listens on 127.0.0.1 only; the agent page has a password and the EC2 security group allows only the office IP |
+| Secrets | `.env` only (git-ignored, `chmod 600`) |
+| Logs | Contain IDs, scores and latencies, never ticket text |
+| LLM | Input is PII-redacted and wrapped in untrusted-data tags (forged tags stripped). The output must pass a strict schema and name one of the 3 candidates. The LLM never decides what resolution is shown |
+| Not yet | HTTPS and SSO, so no real customer data before they're added |

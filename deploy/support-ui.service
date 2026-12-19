@@ -1,0 +1,25 @@
+# Streamlit agent page on :8501 (open this port to your IP only in the security group).
+[Unit]
+Description=Solari similar-ticket agent page (Streamlit)
+After=support-api.service
+Requires=support-api.service
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/HCLTech_hackathon
+EnvironmentFile=/home/ubuntu/HCLTech_hackathon/.env
+ExecStart=/home/ubuntu/HCLTech_hackathon/.venv/bin/streamlit run src/hcltech_hackathon/ui.py --server.address 0.0.0.0 --server.port 8501 --server.headless true --browser.gatherUsageStats false
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+# Hardening: files created by the app (var/tickets.db) are private to the service user;
+# /usr, /boot and /etc are read-only for it.
+UMask=0077
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target
