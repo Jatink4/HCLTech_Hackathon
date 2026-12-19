@@ -16,6 +16,7 @@ When the agent resolves the ticket, it is added to the history, so the next simi
 > Try it: **New ticket → Load the 4 example tickets**, then open **Open tickets** (red = most urgent first).
 
 **Docs:**
+- [docs/design.pdf](docs/design.pdf): the whole design in one 8-page PDF (architecture and flow diagrams, results, security, trade-offs)
 - [SOLUTION_DESIGN.md](SOLUTION_DESIGN.md): problem, assumptions, approach, trade-offs, future work
 - [docs/hld.md](docs/hld.md): architecture, data model, flows, failure handling
 - [docs/lld.md](docs/lld.md): modules, schemas, code flows, tests
