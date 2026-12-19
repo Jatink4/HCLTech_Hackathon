@@ -12,7 +12,8 @@ When the agent resolves the ticket, it is added to the history, so the next simi
 - **Keyword matching is the core** (no AI needed): synonyms, word stems and TF-IDF. Search takes ~1 ms.
 - **Optional AI check (Groq):** confirms "same root cause?" and writes the one-liner. It never replaces the real past resolution, and any failure falls back to keywords.
 
-> **Live demo:** `http://<EC2-PUBLIC-IP>:8501` *(placeholder, fill in after deploy)*
+> **Live demo:** http://3.234.134.176:8501/ (AWS EC2). The agent page is password-protected; the password is shared with reviewers separately.
+> Try it: **New ticket → Load the 4 example tickets**, then open **Open tickets** (red = most urgent first).
 
 **Docs:**
 - [SOLUTION_DESIGN.md](SOLUTION_DESIGN.md): problem, assumptions, approach, trade-offs, future work
@@ -109,30 +110,78 @@ The tests cover:
 
 ## Deploy to AWS EC2 (uv + systemd, no Docker)
 
+Running at **http://3.234.134.176:8501/**. Two systemd services run on one EC2 instance and share a SQLite file:
+
+```
+ browser ──► :8501  support-ui  (Streamlit agent page, public port, password login)
+                        │  HTTP + X-API-Key
+                        ▼
+             127.0.0.1:8000  support-api  (FastAPI, not reachable from outside)
+                        │
+                        ▼
+             var/tickets.db  (SQLite, created and seeded from data/tickets.json on first start)
+```
+
 | Service | Listens on | Role |
 |---|---|---|
 | `support-api` | `127.0.0.1:8000` | FastAPI. Localhost only |
 | `support-ui` | `0.0.0.0:8501` | Streamlit agent page |
 
-1. **Launch the instance:** Ubuntu 24.04 (t3.small). In the security group, open ports 22 and 8501 **to your IP only**.
-2. **Install and configure** (as the `ubuntu` user):
+### Step by step
+
+1. **Launch the instance** (AWS console → EC2 → Launch instance):
+   - Ubuntu 24.04 LTS, `t3.small` (2 GB RAM), 10 GB disk, a key pair (`.pem`).
+   - Security group inbound rules: **SSH 22** from *My IP*, **Custom TCP 8501** from *My IP* (or *Anywhere* for a public demo; the page still needs the password). Do **not** open 8000.
+2. **Connect:**
+   ```bash
+   ssh -i your-key.pem ubuntu@<EC2-PUBLIC-IP>
+   ```
+3. **Install uv and the app** (as `ubuntu`; the folder name must be `HCLTech_hackathon`, the service files use it):
    ```bash
    sudo apt-get update && sudo apt-get install -y git curl
    curl -LsSf https://astral.sh/uv/install.sh | sh && source ~/.local/bin/env
-   git clone <your-repo-url> ~/HCLTech_hackathon && cd ~/HCLTech_hackathon
-   uv sync --frozen --no-dev
-   nano .env && chmod 600 .env          # same values as local; never commit it
+   git clone https://github.com/Jatink4/HCLTech_Hackathon.git ~/HCLTech_hackathon
+   cd ~/HCLTech_hackathon
+   uv sync --frozen --no-dev          # installs Python 3.12 + exact locked packages
    ```
-3. **Start the services:**
+4. **Create `.env`** (never commit it):
+   ```bash
+   cp .env.example .env && nano .env   # set API_KEY (≥16 chars), ADMIN_PASSWORD (≥8), optional GROQ_API_KEY
+   chmod 600 .env
+   ```
+   Generate a strong key with `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`. Keep `API_BASE_URL=http://127.0.0.1:8000`.
+5. **Install and start the services:**
    ```bash
    sudo cp deploy/support-api.service deploy/support-ui.service /etc/systemd/system/
-   sudo systemctl daemon-reload && sudo systemctl enable --now support-api support-ui
-   curl http://127.0.0.1:8000/health
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now support-api support-ui   # also start on every reboot
    ```
-4. **Logs:** `journalctl -u support-api -f` (JSON, one line per request or ticket, never ticket text).
-5. **Update:** `git pull && uv sync --frozen --no-dev && sudo systemctl restart support-api support-ui`.
+6. **Check:**
+   ```bash
+   systemctl status support-api support-ui --no-pager
+   curl http://127.0.0.1:8000/health      # {"status":"ok","history_size":40,...}
+   ```
+   Then open `http://<EC2-PUBLIC-IP>:8501` in a browser and log in.
 
-The service files assume the user `ubuntu` and the path `/home/ubuntu/HCLTech_hackathon`. Edit them if yours differ.
+### Operate
+
+| Task | Command |
+|---|---|
+| Live logs (JSON, one line per request; never ticket text) | `journalctl -u support-api -f` · `journalctl -u support-ui -f` |
+| Restart | `sudo systemctl restart support-api support-ui` |
+| Deploy a new version | `cd ~/HCLTech_hackathon && git pull && uv sync --frozen --no-dev && sudo systemctl restart support-api support-ui` |
+| Back up the data | `sqlite3 var/tickets.db ".backup var/backup-$(date +%F).db"` (needs `sudo apt-get install -y sqlite3`; or take an EBS snapshot) |
+| Reset to the 40 seed tickets | `sudo systemctl stop support-api && rm -f var/tickets.db* && sudo systemctl start support-api` |
+
+**Troubleshooting:**
+- **Page doesn't load:** port 8501 isn't open to your IP in the security group, or `support-ui` isn't running (`systemctl status support-ui`).
+- **Page shows "Backend unavailable … Is the API running?":** check `journalctl -u support-api -n 50`. Usually `.env` has a missing or too-short `API_KEY`.
+- **Page shows "401: …":** `API_KEY` in `.env` changed while one service kept the old value. Restart both services.
+- **AI line says `auth_error` or `rate_limited`:** the Groq key is wrong or the free-tier limit is reached. Results still come from keyword matching.
+
+**Hardening already in the service files:** restart on failure, `NoNewPrivileges`, private `/tmp`, read-only system folders, and `UMask=0077` so only the service user can read the database. The service files assume the user `ubuntu` and the path `/home/ubuntu/HCLTech_hackathon`; edit them if yours differ.
+
+**Verified:** the install and both `ExecStart` commands were tested on a clean Ubuntu (WSL) using only the files in git: `uv sync --frozen --no-dev` succeeds, `/health` is ok, requests without the key get 401, a ticket is stored and survives a restart, and `systemd-analyze verify` reports no errors on both units.
 
 ## Not handled yet / known limitations
 
